@@ -27,6 +27,13 @@ def assert_fill_sealed(fill: dict) -> None:
 def assert_formal_ticket(ticket: dict) -> None:
     if ticket.get("is_shadow") or ticket.get("status") != "正式":
         raise PolicyError("须绑定正式定级证方可出库扣余")
+    if not is_qualified_grade(ticket.get("grade")):
+        raise PolicyError("等外定级证禁止出库扣余")
+
+
+def is_qualified_grade(grade: str | None) -> bool:
+    """合格正式定级：特等/一等/合格三类；等外与缺失一律不合格。"""
+    return grade in GRADE_ORDER and grade != "等外"
 
 
 def grade_from_metrics(moisture_pct: float, brix: float) -> str:

@@ -27,10 +27,11 @@
       </div>
       <div class="card">
         <h2>出库扣余</h2>
-        <p class="muted">必须绑定合格正式定级证；影子证与等外证一律拒写。</p>
+        <p class="muted">必须绑定合格正式定级证；影子证与等外证一律拒写。定级证须与所选蜜桶对应，缺证或错位时下方显红并锁定扣余。</p>
         <label>扣余单号</label><input id="cut_code" placeholder="OUT-001" />
         <label>蜜桶</label><select id="drum_id2"></select>
         <label>定级证</label><select id="ticket_id"></select>
+        <div id="cert_state" class="hero-note"></div>
         <label>扣余公斤</label><input id="kg_out" type="number" step="0.1" value="20" />
         <div class="row"><button id="cut">扣余出库</button></div>
       </div>
@@ -57,12 +58,55 @@
     if (!HP.requireAuth()) throw 0;
     HP.mountNav("cold");
 
+    let TICKETS = [];
+
+    function selectedDrum() {
+      return Number(document.getElementById("drum_id2").value);
+    }
+
+    function renderCertState() {
+      const box = document.getElementById("cert_state");
+      const btn = document.getElementById("cut");
+      const drumId = selectedDrum();
+      const tid = Number(document.getElementById("ticket_id").value);
+      const t = TICKETS.find((x) => x.id === tid);
+      if (!t) {
+        box.className = "hero-note bad";
+        box.textContent = "缺合格正式定级证：该桶无可用证书，扣余区冻结。";
+        btn.disabled = true;
+        return false;
+      }
+      if (t.is_shadow || t.status !== "正式") {
+        box.className = "hero-note bad";
+        box.textContent = "影子/非正式定级证不可扣余。";
+        btn.disabled = true;
+        return false;
+      }
+      if (t.grade === "等外" || t.grade_ok === false) {
+        box.className = "hero-note bad";
+        box.textContent = "等外定级证不可扣余。";
+        btn.disabled = true;
+        return false;
+      }
+      if (t.drum_id !== drumId) {
+        box.className = "hero-note bad";
+        box.textContent = "定级证与蜜桶不匹配：证书只覆盖桶 " + (t.drum_code || t.drum_id) + "，不可扣当前桶。";
+        btn.disabled = true;
+        return false;
+      }
+      box.className = "hero-note";
+      box.textContent = `可扣：${t.ticket_code} · ${t.grade} · 桶 ${t.drum_code}`;
+      btn.disabled = false;
+      return true;
+    }
+
     async function refresh() {
       const drums = await HP.api("/api/drums");
       const fills = await HP.api("/api/fills");
       const tickets = await HP.api("/api/grades");
       const placements = await HP.api("/api/cold/placements");
       const cuts = await HP.api("/api/outbound");
+      TICKETS = tickets;
       HP.fillSelect(document.getElementById("drum_id"), drums, "id", (d) => d.drum_code);
       HP.fillSelect(document.getElementById("drum_id2"), drums, "id", (d) => `${d.drum_code} · 余${d.residual_kg}`);
       const sealed = fills.filter((f) => f.sealed);
@@ -78,6 +122,7 @@
         "id",
         (t) => `${t.ticket_code} · ${t.grade} · ${t.drum_code}`
       );
+      renderCertState();
       document.getElementById("placements").innerHTML = placements
         .map(
           (p) =>
@@ -91,6 +136,9 @@
         )
         .join("");
     }
+
+    document.getElementById("drum_id2").onchange = renderCertState;
+    document.getElementById("ticket_id").onchange = renderCertState;
 
     document.getElementById("place").onclick = async () => {
       const fid = document.getElementById("fill_id").value;
@@ -111,6 +159,10 @@
     };
 
     document.getElementById("cut").onclick = async () => {
+      if (!renderCertState()) {
+        HP.toast("缺合格正式定级证或证↔桶错位，禁止扣余", true);
+        return;
+      }
       try {
         await HP.api("/api/outbound", {
           method: "POST",

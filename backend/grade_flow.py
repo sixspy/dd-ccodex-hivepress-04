@@ -5,7 +5,7 @@ from datetime import datetime, timezone
 
 from backend import optics_stub, store
 from backend.mutex import acquire, release, require_holder
-from backend.policy import PolicyError, assert_fill_sealed, grade_from_metrics
+from backend.policy import PolicyError, assert_fill_sealed, grade_from_metrics, is_qualified_grade
 
 
 def list_samples(conn, fill_id: int | None = None) -> list[dict]:
@@ -70,23 +70,27 @@ def capture_sample(
 
 
 def list_tickets(conn) -> list[dict]:
-    return store.fetchall(
+    rows = store.fetchall(
         conn,
         """
-        SELECT g.*, f.fill_code, f.sealed, d.drum_code
+        SELECT g.*, f.fill_code, f.sealed, f.drum_id, f.kg_filled, d.drum_code
         FROM grade_tickets g
         JOIN drum_fills f ON f.id=g.fill_id
         JOIN drum_units d ON d.id=f.drum_id
         ORDER BY g.id DESC
         """,
     )
+    for r in rows:
+        r["grade_ok"] = not r["is_shadow"] and r["status"] == "正式" and is_qualified_grade(r["grade"])
+        r["certified"] = r["grade_ok"] and bool(r["sealed"])
+    return rows
 
 
 def get_ticket(conn, ticket_id: int) -> dict | None:
-    return store.fetchone(
+    row = store.fetchone(
         conn,
         """
-        SELECT g.*, f.fill_code, f.sealed AS fill_sealed, d.drum_code
+        SELECT g.*, f.fill_code, f.sealed AS fill_sealed, f.drum_id, f.kg_filled, d.drum_code
         FROM grade_tickets g
         JOIN drum_fills f ON f.id=g.fill_id
         JOIN drum_units d ON d.id=f.drum_id
@@ -94,6 +98,10 @@ def get_ticket(conn, ticket_id: int) -> dict | None:
         """,
         (ticket_id,),
     )
+    if row:
+        row["grade_ok"] = not row["is_shadow"] and row["status"] == "正式" and is_qualified_grade(row["grade"])
+        row["certified"] = row["grade_ok"] and bool(row["fill_sealed"])
+    return row
 
 
 def issue_ticket(

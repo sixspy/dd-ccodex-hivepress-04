@@ -4,12 +4,16 @@ from __future__ import annotations
 import json
 import os
 import sqlite3
+import threading
 from pathlib import Path
 from typing import Any
 
 ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_DB = ROOT / "data" / "hivepress.db"
 SEED = ROOT / "fixtures" / "seed.json"
+
+# 单进程单连接串行化全部写口，保证"验证明细 + 扣余落表 + 桶余"同事务不交错。
+_WRITE_LOCK = threading.RLock()
 
 
 def resolve_db() -> Path:
@@ -20,10 +24,32 @@ def resolve_db() -> Path:
 def open_db(path: Path | None = None) -> sqlite3.Connection:
     p = path or resolve_db()
     p.parent.mkdir(parents=True, exist_ok=True)
-    c = sqlite3.connect(str(p), check_same_thread=False)
+    c = sqlite3.connect(str(p), check_same_thread=False, timeout=30.0)
     c.row_factory = sqlite3.Row
     c.execute("PRAGMA foreign_keys = ON")
     return c
+
+
+def db_path_of(conn: sqlite3.Connection) -> Path | None:
+    """取连接所指向的库文件路径，供写事务开独立连接使用。"""
+    row = conn.execute("PRAGMA database_list").fetchone()
+    if not row:
+        return None
+    file = row[2] if not isinstance(row, sqlite3.Row) else row["file"]
+    return Path(file) if file else None
+
+
+def open_write_connection(shared: sqlite3.Connection) -> sqlite3.Connection:
+    """为本请求的正式写事务开专用连接，指向同一库文件。
+
+    专用连接与共享连接彼此隔离：别的请求在共享连接上的 commit 不会把本事务的
+    半成品提前刷盘；本事务失败时 rollback 也能完整撤销。file::memory: 之类无库
+    文件的连接退回共享连接本身。
+    """
+    path = db_path_of(shared)
+    if not path:
+        return shared
+    return open_db(path)
 
 
 DDL = """
@@ -194,6 +220,11 @@ def fetchall(conn: sqlite3.Connection, sql: str, args: tuple = ()) -> list[dict[
 
 def fetchone(conn: sqlite3.Connection, sql: str, args: tuple = ()) -> dict[str, Any] | None:
     return as_dict(conn.execute(sql, args).fetchone())
+
+
+def write_guard() -> threading.RLock:
+    """写口互斥：同一进程内所有正式写事务串行，避免共享连接上的读-改-写交错。"""
+    return _WRITE_LOCK
 
 
 def write_journal(
